@@ -17,6 +17,7 @@ export default defineConfig(({ mode }) => {
       'process.env': JSON.stringify(env),
     },
     build: {
+      outDir: 'build',
       chunkSizeWarningLimit: 1200,
       rollupOptions: {
         output: {
