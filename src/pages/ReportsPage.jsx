@@ -488,7 +488,7 @@ export default function ReportsPage() {
           expense: values.expense,
           amount,
           location: selectedLocation,
-          date: selectedDate,
+          date: reportDate,
         });
         message.success("Expense updated");
       } else {
@@ -496,7 +496,7 @@ export default function ReportsPage() {
           expense: values.expense,
           amount,
           location: selectedLocation,
-          date: selectedDate,
+          date: reportDate,
           timestamp: new Date().toISOString(),
         });
         message.success("Expense added");
@@ -556,7 +556,7 @@ export default function ReportsPage() {
               <button
                 onClick={() => handleSetPreset("today")}
                 className={`px-3 py-1 text-xs rounded-full transition-all cursor-pointer ${
-                  reportType === "daily" && selectedDate === dayjs().format("YYYY-MM-DD")
+                  reportType === "daily" && reportDate === dayjs().format("YYYY-MM-DD")
                     ? "bg-white text-[#1d1d1f] font-semibold shadow-[0_1px_3px_rgba(0,0,0,0.08)]"
                     : "text-[#86868b] hover:text-[#1d1d1f] font-medium"
                 }`}
@@ -565,7 +565,11 @@ export default function ReportsPage() {
               </button>
               <button
                 onClick={() => handleSetPreset("yesterday")}
-                className="px-3 py-1 text-xs font-medium rounded-full text-[#86868b] hover:text-[#1d1d1f] transition-all cursor-pointer"
+                className={`px-3 py-1 text-xs rounded-full transition-all cursor-pointer ${
+                  reportType === "daily" && reportDate === dayjs().subtract(1, "day").format("YYYY-MM-DD")
+                    ? "bg-white text-[#1d1d1f] font-semibold shadow-[0_1px_3px_rgba(0,0,0,0.08)]"
+                    : "text-[#86868b] hover:text-[#1d1d1f] font-medium"
+                }`}
               >
                 Yesterday
               </button>

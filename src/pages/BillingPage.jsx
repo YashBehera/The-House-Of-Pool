@@ -190,27 +190,28 @@ export default function BillingPage() {
   useEffect(() => {
     const fetchMonthlyCount = async () => {
       try {
-        const startOfMonth = moment(selectedDate).startOf("month").format("YYYY-MM-DD");
-        const yesterday = moment(selectedDate).subtract(1, "day").format("YYYY-MM-DD");
-
         if (moment(selectedDate).date() === 1) {
           setMonthlyTableCount(0);
           return;
         }
 
-        const tablesCol = collection(db, "tables");
-        const q = query(
-          tablesCol,
-          where("location", "==", selectedLocation),
-          where("date", ">=", startOfMonth),
-          where("date", "<=", yesterday)
-        );
+        const promises = [];
+        let curr = moment(selectedDate).startOf("month");
+        const yesterday = moment(selectedDate).subtract(1, "day");
 
-        const snap = await getDocs(q);
+        while (curr.isBefore(yesterday) || curr.isSame(yesterday, "day")) {
+          const dateStr = curr.format("YYYY-MM-DD");
+          promises.push(getDoc(doc(db, "tables", `${selectedLocation}_${dateStr}`)));
+          curr.add(1, "day");
+        }
+
+        const snaps = await Promise.all(promises);
         let count = 0;
-        snap.forEach((d) => {
-          const tableList = d.data()?.data || [];
-          count += tableList.filter((t) => t.name !== "FOOD").length;
+        snaps.forEach((snap) => {
+          if (snap.exists() && snap.data()?.data) {
+            const tableList = snap.data().data || [];
+            count += tableList.filter((t) => t.name !== "FOOD").length;
+          }
         });
         setMonthlyTableCount(count);
       } catch (err) {
