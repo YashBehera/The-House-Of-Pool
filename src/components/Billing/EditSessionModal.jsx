@@ -86,8 +86,8 @@ export default function EditSessionModal({
   const computeFinancials = (start, end, items, session, dType = discountType, dVal = discountValue) => {
     if (!start || !end) return calculatedSummary;
 
-    const startObj = dayjs(start);
-    let endObj = dayjs(end);
+    const startObj = dayjs(start).second(0).millisecond(0);
+    let endObj = dayjs(end).second(0).millisecond(0);
     if (!startObj.isValid() || !endObj.isValid()) return calculatedSummary;
 
     let durationMinutes = endObj.diff(startObj, "minute");
@@ -193,9 +193,6 @@ export default function EditSessionModal({
       form.setFieldsValue({ cashAmount: newTotal, onlineAmount: 0 });
     } else if (preset === "online") {
       form.setFieldsValue({ cashAmount: 0, onlineAmount: newTotal });
-    } else if (preset === "split") {
-      const half = Math.round(newTotal / 2);
-      form.setFieldsValue({ cashAmount: half, onlineAmount: newTotal - half });
     } else {
       // Custom: ensure sum equals newTotal by auto-adjusting online
       const currentCash = Number(form.getFieldValue("cashAmount")) || 0;
@@ -209,11 +206,13 @@ export default function EditSessionModal({
 
   useEffect(() => {
     if (isOpen && sessionData) {
-      const initialStart = parseToDayjs(sessionData.startTime);
+      const initialStart = parseToDayjs(sessionData.startTime).second(0).millisecond(0);
       // If already closed, use existing endTime; otherwise use current time as default end time
-      const initialEnd = sessionData.isClosed && sessionData.endTime
-        ? parseToDayjs(sessionData.endTime)
-        : dayjs();
+      const initialEnd = (
+        sessionData.isClosed && sessionData.endTime
+          ? parseToDayjs(sessionData.endTime)
+          : dayjs()
+      ).second(0).millisecond(0);
 
       const items = sessionData.orderedItems || [];
 
@@ -255,13 +254,14 @@ export default function EditSessionModal({
         }
       }
 
-      const detectedPreset = initialCash > 0 && initialOnline === 0
-        ? "cash"
-        : initialOnline > 0 && initialCash === 0
-        ? "online"
-        : initialCash === Math.round(financials.totalAmount / 2) && initialOnline === financials.totalAmount - Math.round(financials.totalAmount / 2)
-        ? "split"
-        : "custom";
+      const detectedPreset =
+        initialCash > 0 && initialOnline === 0
+          ? "cash"
+          : initialOnline > 0 && initialCash === 0
+          ? "online"
+          : initialCash > 0 && initialOnline > 0
+          ? "custom"
+          : "cash";
 
       setQuickPreset(detectedPreset);
 
@@ -366,13 +366,8 @@ export default function EditSessionModal({
     });
   };
 
-  const handleSplitFiftyFifty = () => {
-    setQuickPreset("split");
-    const half = Math.round(calculatedSummary.totalAmount / 2);
-    form.setFieldsValue({
-      cashAmount: half,
-      onlineAmount: calculatedSummary.totalAmount - half,
-    });
+  const handleCustomPayment = () => {
+    setQuickPreset("custom");
   };
 
   // Reciprocal auto-balancing: Cash entered + Online entered = Total Settlement Due
@@ -757,26 +752,57 @@ export default function EditSessionModal({
             </button>
             <button
               type="button"
-              onClick={handleSplitFiftyFifty}
+              onClick={handleCustomPayment}
               className={`flex-1 py-1.5 text-xs rounded-full transition-all cursor-pointer flex items-center justify-center gap-1.5 ${
-                quickPreset === "split"
+                quickPreset === "custom"
                   ? "bg-[#1d1d1f] text-white font-medium shadow-sm"
                   : "text-[#86868b] hover:text-[#1d1d1f]"
               }`}
             >
-              <SwapOutlined className={quickPreset === "split" ? "text-[#ff9500]" : "text-[#86868b]"} />
-              <span>Split 50/50</span>
+              <SwapOutlined className={quickPreset === "custom" ? "text-[#ff9500]" : "text-[#86868b]"} />
+              <span>Custom</span>
             </button>
           </div>
         </div>
 
-        {/* Hidden Form Items to maintain Firestore data integrity without cluttering UI */}
-        <Form.Item name="cashAmount" hidden className="hidden mb-0">
-          <InputNumber />
-        </Form.Item>
-        <Form.Item name="onlineAmount" hidden className="hidden mb-0">
-          <InputNumber />
-        </Form.Item>
+        {/* Custom Cash & Online Inputs (visible when Custom or Dues mode is active, hidden otherwise while preserving Form state) */}
+        <div
+          className={
+            quickPreset === "custom" || paymentOption !== "Paid"
+              ? "grid grid-cols-2 gap-3"
+              : "hidden"
+          }
+        >
+          <Form.Item
+            name="cashAmount"
+            label={<span className="font-medium text-xs text-[#1d1d1f]">Cash (₹)</span>}
+            className="mb-0"
+          >
+            <InputNumber
+              min={0}
+              size="large"
+              onChange={handleCashChange}
+              className="w-full rounded-xl bg-[#f5f5f7] border-black/[0.06]"
+              prefix={<DollarOutlined className="text-[#34c759]" />}
+              placeholder="0"
+            />
+          </Form.Item>
+
+          <Form.Item
+            name="onlineAmount"
+            label={<span className="font-medium text-xs text-[#1d1d1f]">Online / UPI (₹)</span>}
+            className="mb-0"
+          >
+            <InputNumber
+              min={0}
+              size="large"
+              onChange={handleOnlineChange}
+              className="w-full rounded-xl bg-[#f5f5f7] border-black/[0.06]"
+              prefix={<MobileOutlined className="text-[#0071e3]" />}
+              placeholder="0"
+            />
+          </Form.Item>
+        </div>
 
         {/* Live Settlement Breakdown Status Pill */}
         {paymentOption === "Paid" ? (
@@ -787,7 +813,7 @@ export default function EditSessionModal({
                 ? `Full ₹${currentTotal} settled via Cash`
                 : quickPreset === "online"
                 ? `Full ₹${currentTotal} settled via Online / UPI`
-                : `Split: ₹${cashValue || 0} Cash + ₹${onlineValue || 0} Online = ₹${currentTotal}`}
+                : `Custom: ₹${cashValue || 0} Cash + ₹${onlineValue || 0} Online = ₹${currentTotal}`}
             </span>
             <span className="text-[10px] font-semibold uppercase tracking-wider bg-[#34c759]/20 text-[#248a3d] px-2 py-0.5 rounded-full font-mono">
               ✓ Exact Match

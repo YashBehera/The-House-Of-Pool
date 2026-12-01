@@ -117,7 +117,6 @@ export default function BillingPage() {
   const [regularCustomers, setRegularCustomers] = useState([]);
   const [turfReservations, setTurfReservations] = useState([]);
   const [inventoryStock, setInventoryStock] = useState({});
-  const [monthlyTableCount, setMonthlyTableCount] = useState(0);
 
   // Debounce ref for item updates & active session guard to prevent snapshot echoes from dropping new sessions
   const pendingUpdates = useRef({});
@@ -186,41 +185,20 @@ export default function BillingPage() {
     return () => unsub();
   }, [selectedLocation]);
 
-  // 4. Fetch Monthly Table Count up to yesterday (excluding FOOD)
-  useEffect(() => {
-    const fetchMonthlyCount = async () => {
-      try {
-        if (moment(selectedDate).date() === 1) {
-          setMonthlyTableCount(0);
-          return;
-        }
-
-        const promises = [];
-        let curr = moment(selectedDate).startOf("month");
-        const yesterday = moment(selectedDate).subtract(1, "day");
-
-        while (curr.isBefore(yesterday) || curr.isSame(yesterday, "day")) {
-          const dateStr = curr.format("YYYY-MM-DD");
-          promises.push(getDoc(doc(db, "tables", `${selectedLocation}_${dateStr}`)));
-          curr.add(1, "day");
-        }
-
-        const snaps = await Promise.all(promises);
-        let count = 0;
-        snaps.forEach((snap) => {
-          if (snap.exists() && snap.data()?.data) {
-            const tableList = snap.data().data || [];
-            count += tableList.filter((t) => t.name !== "FOOD").length;
-          }
-        });
-        setMonthlyTableCount(count);
-      } catch (err) {
-        console.error("Error fetching monthly table count:", err);
-      }
-    };
-
-    fetchMonthlyCount();
-  }, [selectedDate, selectedLocation]);
+// Clean undefined values recursively so Firestore never throws "Unsupported field value: undefined"
+const cleanForFirestore = (val) => {
+  if (val === undefined) return null;
+  if (val === null || typeof val !== "object") return val;
+  if (val instanceof Date) return val.toISOString();
+  if (Array.isArray(val)) return val.map(cleanForFirestore);
+  const out = {};
+  for (const [k, v] of Object.entries(val)) {
+    if (v !== undefined) {
+      out[k] = cleanForFirestore(v);
+    }
+  }
+  return out;
+};
 
 // Robust ISO string converter to prevent Firestore from converting Dates to Timestamp objects
 const toIsoString = (val) => {
@@ -293,6 +271,9 @@ const formatDisplayTime = (val) => {
             cashAmount: 0,
             onlineAmount: 0,
             totalAmount: 0,
+            discountAmount: 0,
+            discountType: "amount",
+            discountValue: 0,
             gameType: "FOOD",
             isClosed: false,
             location: selectedLocation,
@@ -344,19 +325,22 @@ const formatDisplayTime = (val) => {
     return () => unsub();
   }, [selectedLocation, selectedDate]);
 
-  // Save tables array to Firestore with guaranteed ISO date string format
+  // Save tables array to Firestore with guaranteed ISO date string format & no undefined fields
   const saveTablesToDb = async (updatedTables) => {
     try {
-      const sanitized = updatedTables.map((t) => ({
-        ...t,
-        startTime: toIsoString(t.startTime),
-        endTime: toIsoString(t.endTime),
-      }));
+      const sanitized = updatedTables.map((t) => {
+        const item = {
+          ...t,
+          startTime: toIsoString(t.startTime),
+          endTime: toIsoString(t.endTime),
+        };
+        return cleanForFirestore(item);
+      });
 
       const docId = `${selectedLocation}_${selectedDate}`;
       await setDoc(
         doc(db, "tables", docId),
-        { data: sanitized, location: selectedLocation, date: selectedDate },
+        cleanForFirestore({ data: sanitized, location: selectedLocation, date: selectedDate }),
         { merge: true }
       );
     } catch (err) {
@@ -368,7 +352,15 @@ const formatDisplayTime = (val) => {
   // Handle Walk-in Food & Snack Settlement
   const handleSettleFood = async (paymentValues) => {
     try {
-      const { cashAmount, onlineAmount, totalAmount, discountType, discountValue, discountAmount } = paymentValues;
+      const {
+        cashAmount = 0,
+        onlineAmount = 0,
+        totalAmount = 0,
+        discountType = "amount",
+        discountValue = 0,
+        discountAmount = 0,
+      } = paymentValues || {};
+
       const currentBatch =
         foodRowForPayment?.pendingItems && foodRowForPayment.pendingItems.length > 0
           ? foodRowForPayment.pendingItems
@@ -394,8 +386,8 @@ const formatDisplayTime = (val) => {
             onlineAmount: Math.round(prevOnline + (Number(onlineAmount) || 0)),
             totalAmount: Math.round(prevTotal + (Number(totalAmount) || 0)),
             discountAmount: Math.round(prevDiscount + (Number(discountAmount) || 0)),
-            discountType: discountType || t.discountType,
-            discountValue: discountValue || t.discountValue,
+            discountType: discountType || t.discountType || "amount",
+            discountValue: typeof discountValue === "number" ? discountValue : (typeof t.discountValue === "number" ? t.discountValue : 0),
           };
         }
         return t;
@@ -818,7 +810,7 @@ const formatDisplayTime = (val) => {
       .join(", ");
   };
 
-  // Calculate strictly increasing serial number following the exact order of the tables
+  // Calculate strictly increasing serial number starting from 1 every day following the exact order of the tables
   const calculateSerialNo = (record) => {
     if (record.name === "FOOD" && !record.isClosed) return "—";
     const billableRows = activeTables.filter(
@@ -826,7 +818,7 @@ const formatDisplayTime = (val) => {
     );
     const idx = billableRows.findIndex((t) => t.id === record.id);
     if (idx === -1) return "—";
-    return monthlyTableCount + idx + 1;
+    return idx + 1;
   };
 
   // Helper to find active session for a table card (trim-safe to eliminate subtle name mismatches)
@@ -885,7 +877,7 @@ const formatDisplayTime = (val) => {
       title: "S.No.",
       key: "sno",
       align: "center",
-      width: 65,
+      width: 50,
       render: (_, record) => (
         <span className="font-mono text-xs text-[#86868b] font-medium">
           {calculateSerialNo(record)}
@@ -1077,7 +1069,6 @@ const formatDisplayTime = (val) => {
       title: "Actions",
       key: "actions",
       align: "center",
-      width: 210,
       render: (_, record) => {
         // Walk-in FOOD row actions — everything handled directly in top food row
         if (record.name === "FOOD") {
@@ -1362,89 +1353,83 @@ const formatDisplayTime = (val) => {
               </span>
             </div>
 
-            {/* Row 1: Tables 1 – 7 (Strictly 7 tables in 1 row) */}
+            {/* Row 1: Tables 1 – 6 */}
             <div>
               <div className="text-[11px] font-semibold text-[#86868b] tracking-wider uppercase mb-2 flex items-center gap-1.5">
-                <span>Row 1 (Tables 1 – 7)</span>
+                <span>Row 1 (Tables 1 – 6)</span>
               </div>
-              <div className="overflow-x-auto pb-2 no-scrollbar -mx-1 px-1">
-                <div className="grid grid-cols-7 gap-2.5 sm:gap-3 min-w-[1020px]">
-                  {OLD_HOUSE_CONFIG.row1.map((tbl) => (
-                    <GameCard
-                      key={tbl}
-                      tableName={tbl}
-                      gameType="Snooker Table"
-                      size={getTableSize(tbl, selectedLocation)}
-                      rate={getHourlyRate(tbl, selectedLocation)}
-                      activeSession={getActiveSession(tbl)}
-                      inventoryPrices={inventoryPrices}
-                      onStart={(table) => {
-                        setSelectedTableForStart(table);
-                        setStartModalOpen(true);
-                      }}
-                      onEdit={handleStopSession}
-                    />
-                  ))}
-                </div>
+              <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-2.5 sm:gap-3">
+                {OLD_HOUSE_CONFIG.tables.slice(0, 6).map((tbl) => (
+                  <GameCard
+                    key={tbl}
+                    tableName={tbl}
+                    gameType="Snooker Table"
+                    size={getTableSize(tbl, selectedLocation)}
+                    rate={getHourlyRate(tbl, selectedLocation)}
+                    activeSession={getActiveSession(tbl)}
+                    inventoryPrices={inventoryPrices}
+                    onStart={(table) => {
+                      setSelectedTableForStart(table);
+                      setStartModalOpen(true);
+                    }}
+                    onEdit={handleStopSession}
+                  />
+                ))}
               </div>
             </div>
 
-            {/* Row 2: Tables 8 – 14 (Strictly 7 tables in 1 row) */}
+            {/* Row 2: Tables 7 – 12 */}
             <div className="pt-2">
               <div className="text-[11px] font-semibold text-[#86868b] tracking-wider uppercase mb-2 flex items-center gap-1.5">
-                <span>Row 2 (Tables 8 – 14)</span>
+                <span>Row 2 (Tables 7 – 12)</span>
               </div>
-              <div className="overflow-x-auto pb-2 no-scrollbar -mx-1 px-1">
-                <div className="grid grid-cols-7 gap-2.5 sm:gap-3 min-w-[1020px]">
-                  {OLD_HOUSE_CONFIG.row2.slice(0, 7).map((tbl) => (
-                    <GameCard
-                      key={tbl}
-                      tableName={tbl}
-                      gameType="Snooker Table"
-                      size={getTableSize(tbl, selectedLocation)}
-                      rate={getHourlyRate(tbl, selectedLocation)}
-                      activeSession={getActiveSession(tbl)}
-                      inventoryPrices={inventoryPrices}
-                      onStart={(table) => {
-                        setSelectedTableForStart(table);
-                        setStartModalOpen(true);
-                      }}
-                      onEdit={handleStopSession}
-                    />
-                  ))}
-                </div>
+              <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-2.5 sm:gap-3">
+                {OLD_HOUSE_CONFIG.tables.slice(6, 12).map((tbl) => (
+                  <GameCard
+                    key={tbl}
+                    tableName={tbl}
+                    gameType="Snooker Table"
+                    size={getTableSize(tbl, selectedLocation)}
+                    rate={getHourlyRate(tbl, selectedLocation)}
+                    activeSession={getActiveSession(tbl)}
+                    inventoryPrices={inventoryPrices}
+                    onStart={(table) => {
+                      setSelectedTableForStart(table);
+                      setStartModalOpen(true);
+                    }}
+                    onEdit={handleStopSession}
+                  />
+                ))}
               </div>
             </div>
 
-            {/* Row 3: Table 15 (Aligned to 7-column grid) */}
+            {/* Row 3: Tables 13 – 15 */}
             <div className="pt-2">
               <div className="text-[11px] font-semibold text-[#86868b] tracking-wider uppercase mb-2 flex items-center gap-1.5">
-                <span>Row 3 (Table 15)</span>
+                <span>Row 3 (Tables 13 – 15)</span>
               </div>
-              <div className="overflow-x-auto pb-2 no-scrollbar -mx-1 px-1">
-                <div className="grid grid-cols-7 gap-2.5 sm:gap-3 min-w-[1020px]">
-                  {OLD_HOUSE_CONFIG.row2.slice(7, 8).map((tbl) => (
-                    <GameCard
-                      key={tbl}
-                      tableName={tbl}
-                      gameType="Snooker Table"
-                      size={getTableSize(tbl, selectedLocation)}
-                      rate={getHourlyRate(tbl, selectedLocation)}
-                      activeSession={getActiveSession(tbl)}
-                      inventoryPrices={inventoryPrices}
-                      onStart={(table) => {
-                        setSelectedTableForStart(table);
-                        setStartModalOpen(true);
-                      }}
-                      onEdit={handleStopSession}
-                    />
-                  ))}
-                </div>
+              <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-2.5 sm:gap-3">
+                {OLD_HOUSE_CONFIG.tables.slice(12, 15).map((tbl) => (
+                  <GameCard
+                    key={tbl}
+                    tableName={tbl}
+                    gameType="Snooker Table"
+                    size={getTableSize(tbl, selectedLocation)}
+                    rate={getHourlyRate(tbl, selectedLocation)}
+                    activeSession={getActiveSession(tbl)}
+                    inventoryPrices={inventoryPrices}
+                    onStart={(table) => {
+                      setSelectedTableForStart(table);
+                      setStartModalOpen(true);
+                    }}
+                    onEdit={handleStopSession}
+                  />
+                ))}
               </div>
             </div>
           </div>
 
-          {/* PlayStation 5 Gaming Station (8 Controllers) - Commented out for Old House of Pool while preserving core logic */}
+          {/* PlayStation 5 Gaming Station (8 Controllers) — 4 + 4 */}
 
           <div className="bg-white p-5 sm:p-6 rounded-[24px] shadow-[0_2px_12px_rgba(0,0,0,0.03)] border border-black/[0.06] space-y-4">
             <div className="flex items-center justify-between border-b border-black/[0.05] pb-3">
@@ -1463,51 +1448,47 @@ const formatDisplayTime = (val) => {
 
             <div>
               <div className="text-[11px] font-semibold text-[#86868b] tracking-wider uppercase mb-2 flex items-center gap-1.5">
-                <span>Row 1 (Controllers 1 – 7)</span>
+                <span>Row 1 (Controllers 1 – 4)</span>
               </div>
-              <div className="overflow-x-auto pb-2 no-scrollbar -mx-1 px-1">
-                <div className="grid grid-cols-7 gap-2.5 sm:gap-3 min-w-[1020px]">
-                  {OLD_HOUSE_CONFIG.ps.slice(0, 7).map((controller) => (
-                    <GameCard
-                      key={controller}
-                      tableName={controller}
-                      gameType="Play Station"
-                      rate="2.5"
-                      activeSession={getActiveSession(controller)}
-                      inventoryPrices={inventoryPrices}
-                      onStart={(table) => {
-                        setSelectedTableForStart(table);
-                        setStartModalOpen(true);
-                      }}
-                      onEdit={handleStopSession}
-                    />
-                  ))}
-                </div>
+              <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5 sm:gap-3">
+                {OLD_HOUSE_CONFIG.ps.slice(0, 4).map((controller) => (
+                  <GameCard
+                    key={controller}
+                    tableName={controller}
+                    gameType="Play Station"
+                    rate="2.5"
+                    activeSession={getActiveSession(controller)}
+                    inventoryPrices={inventoryPrices}
+                    onStart={(table) => {
+                      setSelectedTableForStart(table);
+                      setStartModalOpen(true);
+                    }}
+                    onEdit={handleStopSession}
+                  />
+                ))}
               </div>
             </div>
 
             <div className="pt-2">
               <div className="text-[11px] font-semibold text-[#86868b] tracking-wider uppercase mb-2 flex items-center gap-1.5">
-                <span>Row 2 (Controller 8)</span>
+                <span>Row 2 (Controllers 5 – 8)</span>
               </div>
-              <div className="overflow-x-auto pb-2 no-scrollbar -mx-1 px-1">
-                <div className="grid grid-cols-7 gap-2.5 sm:gap-3 min-w-[1020px]">
-                  {OLD_HOUSE_CONFIG.ps.slice(7, 8).map((controller) => (
-                    <GameCard
-                      key={controller}
-                      tableName={controller}
-                      gameType="Play Station"
-                      rate="2.5"
-                      activeSession={getActiveSession(controller)}
-                      inventoryPrices={inventoryPrices}
-                      onStart={(table) => {
-                        setSelectedTableForStart(table);
-                        setStartModalOpen(true);
-                      }}
-                      onEdit={handleStopSession}
-                    />
-                  ))}
-                </div>
+              <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5 sm:gap-3">
+                {OLD_HOUSE_CONFIG.ps.slice(4, 8).map((controller) => (
+                  <GameCard
+                    key={controller}
+                    tableName={controller}
+                    gameType="Play Station"
+                    rate="2.5"
+                    activeSession={getActiveSession(controller)}
+                    inventoryPrices={inventoryPrices}
+                    onStart={(table) => {
+                      setSelectedTableForStart(table);
+                      setStartModalOpen(true);
+                    }}
+                    onEdit={handleStopSession}
+                  />
+                ))}
               </div>
             </div>
           </div>
@@ -1818,8 +1799,8 @@ const formatDisplayTime = (val) => {
           rowKey="id"
           pagination={{ pageSize: 25, showSizeChanger: true }}
           size="middle"
-          scroll={{ x: 1300 }}
-          className="[&_.ant-table]:!bg-transparent [&_.ant-table-thead_th]:!bg-[#f5f5f7]/60 [&_.ant-table-thead_th]:!text-[#86868b] [&_.ant-table-thead_th]:!font-semibold [&_.ant-table-thead_th]:!text-[11px] [&_.ant-table-tbody_td]:!border-b [&_.ant-table-tbody_td]:!border-black/[0.04] [&_.ant-table-row:hover_td]:!bg-[#f5f5f7]/80"
+          tableLayout="auto"
+          className="[&_.ant-table]:!bg-transparent [&_.ant-table-content]:!overflow-x-visible [&_.ant-table-thead_th]:!bg-[#f5f5f7]/60 [&_.ant-table-thead_th]:!text-[#86868b] [&_.ant-table-thead_th]:!font-semibold [&_.ant-table-thead_th]:!text-[11px] [&_.ant-table-thead_th]:!px-2.5 [&_.ant-table-tbody_td]:!px-2.5 [&_.ant-table-tbody_td]:!border-b [&_.ant-table-tbody_td]:!border-black/[0.04] [&_.ant-table-row:hover_td]:!bg-[#f5f5f7]/80"
         />
       </div>
 

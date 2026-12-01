@@ -60,6 +60,21 @@ import {
 
 const { Option } = Select;
 
+// Clean undefined values recursively so Firestore never throws "Unsupported field value: undefined"
+const cleanForFirestore = (val) => {
+  if (val === undefined) return null;
+  if (val === null || typeof val !== "object") return val;
+  if (val instanceof Date) return val.toISOString();
+  if (Array.isArray(val)) return val.map(cleanForFirestore);
+  const out = {};
+  for (const [k, v] of Object.entries(val)) {
+    if (v !== undefined) {
+      out[k] = cleanForFirestore(v);
+    }
+  }
+  return out;
+};
+
 export default function QueuePage() {
   const { user } = useAuth();
   const {
@@ -333,7 +348,7 @@ export default function QueuePage() {
     setActiveTables(sanitizedTables);
     await setDoc(
       docRef,
-      { data: sanitizedTables, location: selectedLocation, date: selectedDate },
+      cleanForFirestore({ data: sanitizedTables, location: selectedLocation, date: selectedDate }),
       { merge: true }
     );
 
@@ -475,7 +490,7 @@ export default function QueuePage() {
 
     await setDoc(
       doc(db, "tables", `${selectedLocation}_${selectedDate}`),
-      { data: tables },
+      cleanForFirestore({ data: tables }),
       { merge: true }
     );
 
