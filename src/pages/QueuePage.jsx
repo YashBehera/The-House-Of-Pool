@@ -537,10 +537,66 @@ export default function QueuePage() {
 
   // Queue metrics
   const totalWaiting = queueData.length;
-  const occupiedCount = activeTables.filter((t) => !t.isClosed && t.name !== "FOOD").length;
+  const activeSessionsList = activeTables.filter((t) => !t.isClosed && t.name !== "FOOD");
+  const occupiedCount = activeSessionsList.length;
   const totalSnackRevenueWaiting = queueData.reduce((total, q) => {
     return total + (q.foodItems || []).reduce((sub, it) => sub + getSnackPrice(it), 0);
   }, 0);
+
+  // Per-game-type breakdown across Currently Waiting, Available Slots, and Active Tables
+  const gameTypeBreakdown = useMemo(() => {
+    const isOldHouse = selectedLocation === LOCATIONS.OLD_HOUSE;
+    const baseTypes = isOldHouse
+      ? ["Snooker", "PS5", "TT", "Turf"]
+      : ["Snooker", "PS5"];
+
+    const categorize = (val) => {
+      const lower = (val || "").toLowerCase();
+      if (lower.includes("tennis")) return "TT";
+      if (lower.includes("turf")) return "Turf";
+      if (lower.includes("ps") || lower.includes("controller") || lower.includes("play station")) return "PS5";
+      if (lower.includes("snooker") || lower.startsWith("table ")) return "Snooker";
+      return null;
+    };
+
+    const waiting = Object.fromEntries(baseTypes.map((k) => [k, 0]));
+    let waitingAny = 0;
+    queueData.forEach((q) => {
+      if (!q.gameTypes || q.gameTypes.length === 0) {
+        waitingAny += 1;
+      } else {
+        const matched = new Set(q.gameTypes.map(categorize).filter(Boolean));
+        if (matched.size === 0) {
+          waitingAny += 1;
+        } else {
+          matched.forEach((cat) => {
+            if (waiting[cat] !== undefined) waiting[cat] += 1;
+          });
+        }
+      }
+    });
+
+    const available = Object.fromEntries(baseTypes.map((k) => [k, 0]));
+    availableTablesList.forEach((slot) => {
+      const cat = categorize(slot);
+      if (cat && available[cat] !== undefined) available[cat] += 1;
+    });
+
+    const active = Object.fromEntries(baseTypes.map((k) => [k, 0]));
+    activeSessionsList.forEach((t) => {
+      const cat = categorize(t.gameType || t.table);
+      if (cat && active[cat] !== undefined) active[cat] += 1;
+    });
+
+    const waitingEntries = Object.entries(waiting);
+    if (waitingAny > 0) waitingEntries.push(["Any", waitingAny]);
+
+    return {
+      waiting: waitingEntries,
+      available: Object.entries(available),
+      active: Object.entries(active),
+    };
+  }, [queueData, availableTablesList, activeSessionsList, selectedLocation]);
 
   return (
     <div className="p-4 sm:p-6 max-w-[1600px] mx-auto select-none space-y-6">
@@ -573,31 +629,70 @@ export default function QueuePage() {
         </div>
 
         {/* 4 Clean Apple KPI Pills */}
-        <div className="grid grid-cols-2 lg:grid-cols-4 gap-3 pt-2">
-          <div className="bg-[#f5f5f7] border border-black/[0.04] rounded-2xl p-4">
-            <div className="text-[10px] uppercase font-semibold text-[#86868b] tracking-wider flex items-center gap-1.5">
-              <HourglassOutlined className="text-[#ff9500]" /> Currently Waiting
+        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3 pt-2">
+          <div className="bg-[#f5f5f7] border border-black/[0.04] rounded-2xl p-4 flex flex-col justify-between">
+            <div>
+              <div className="text-[10px] uppercase font-semibold text-[#86868b] tracking-wider flex items-center gap-1.5">
+                <HourglassOutlined className="text-[#ff9500]" /> Currently Waiting
+              </div>
+              <div className="text-2xl font-semibold text-[#1d1d1f] mt-1 tracking-tight">
+                {totalWaiting} <span className="text-xs font-normal text-[#86868b]">players</span>
+              </div>
             </div>
-            <div className="text-2xl font-semibold text-[#1d1d1f] mt-1 tracking-tight">
-              {totalWaiting} <span className="text-xs font-normal text-[#86868b]">players</span>
+            <div className="flex flex-wrap gap-1.5 mt-2.5 pt-2.5 border-t border-black/[0.05]">
+              {gameTypeBreakdown.waiting.map(([label, count]) => (
+                <span
+                  key={label}
+                  className="inline-flex items-center gap-1 bg-white border border-black/[0.06] px-2 py-0.5 rounded-full text-[11px] font-medium text-[#86868b]"
+                >
+                  <span>{label}</span>
+                  <strong className="font-mono font-semibold text-[#1d1d1f]">{count}</strong>
+                </span>
+              ))}
             </div>
           </div>
 
-          <div className="bg-[#f5f5f7] border border-black/[0.04] rounded-2xl p-4">
-            <div className="text-[10px] uppercase font-semibold text-[#86868b] tracking-wider flex items-center gap-1.5">
-              <CheckCircleOutlined className="text-[#34c759]" /> Available Slots
+          <div className="bg-[#f5f5f7] border border-black/[0.04] rounded-2xl p-4 flex flex-col justify-between">
+            <div>
+              <div className="text-[10px] uppercase font-semibold text-[#86868b] tracking-wider flex items-center gap-1.5">
+                <CheckCircleOutlined className="text-[#34c759]" /> Available Slots
+              </div>
+              <div className="text-2xl font-semibold text-[#34c759] mt-1 tracking-tight">
+                {availableTablesList.length} <span className="text-xs font-normal text-[#86868b]">ready</span>
+              </div>
             </div>
-            <div className="text-2xl font-semibold text-[#34c759] mt-1 tracking-tight">
-              {availableTablesList.length} <span className="text-xs font-normal text-[#86868b]">ready</span>
+            <div className="flex flex-wrap gap-1.5 mt-2.5 pt-2.5 border-t border-black/[0.05]">
+              {gameTypeBreakdown.available.map(([label, count]) => (
+                <span
+                  key={label}
+                  className="inline-flex items-center gap-1 bg-white border border-black/[0.06] px-2 py-0.5 rounded-full text-[11px] font-medium text-[#86868b]"
+                >
+                  <span>{label}</span>
+                  <strong className="font-mono font-semibold text-[#34c759]">{count}</strong>
+                </span>
+              ))}
             </div>
           </div>
 
-          <div className="bg-[#f5f5f7] border border-black/[0.04] rounded-2xl p-4">
-            <div className="text-[10px] uppercase font-semibold text-[#86868b] tracking-wider flex items-center gap-1.5">
-              <FireOutlined className="text-[#ff3b30]" /> Active Tables
+          <div className="bg-[#f5f5f7] border border-black/[0.04] rounded-2xl p-4 flex flex-col justify-between">
+            <div>
+              <div className="text-[10px] uppercase font-semibold text-[#86868b] tracking-wider flex items-center gap-1.5">
+                <FireOutlined className="text-[#ff3b30]" /> Active Tables
+              </div>
+              <div className="text-2xl font-semibold text-[#1d1d1f] mt-1 tracking-tight">
+                {occupiedCount} <span className="text-xs font-normal text-[#86868b]">occupied</span>
+              </div>
             </div>
-            <div className="text-2xl font-semibold text-[#1d1d1f] mt-1 tracking-tight">
-              {occupiedCount} <span className="text-xs font-normal text-[#86868b]">occupied</span>
+            <div className="flex flex-wrap gap-1.5 mt-2.5 pt-2.5 border-t border-black/[0.05]">
+              {gameTypeBreakdown.active.map(([label, count]) => (
+                <span
+                  key={label}
+                  className="inline-flex items-center gap-1 bg-white border border-black/[0.06] px-2 py-0.5 rounded-full text-[11px] font-medium text-[#86868b]"
+                >
+                  <span>{label}</span>
+                  <strong className="font-mono font-semibold text-[#ff3b30]">{count}</strong>
+                </span>
+              ))}
             </div>
           </div>
 
